@@ -1,0 +1,779 @@
+
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AK47 Survival</title>
+
+<style>
+* { box-sizing:border-box; }
+
+body {
+  margin:0;
+  background:#14251b;
+  color:white;
+  text-align:center;
+  font-family:Arial,sans-serif;
+}
+
+h1 {
+  margin:12px 0;
+  color:#f5d34e;
+  letter-spacing:2px;
+}
+
+.panel {
+  width:94%;
+  max-width:420px;
+  margin:auto;
+}
+
+.bar {
+  height:14px;
+  background:#444;
+  border-radius:20px;
+  overflow:hidden;
+  margin:5px 0 10px;
+}
+
+.fill {
+  height:100%;
+  width:100%;
+  transition:width .15s;
+}
+
+#health { background:#20d45d; }
+#energy { background:#299cff; }
+
+.stats {
+  display:flex;
+  justify-content:space-around;
+  font-weight:bold;
+}
+
+canvas {
+  width:95%;
+  max-width:400px;
+  border:3px solid #d5d5d5;
+  border-radius:12px;
+  background:#75b85b;
+  touch-action:none;
+}
+
+.controls {
+  width:230px;
+  margin:8px auto;
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:5px;
+}
+
+button {
+  border:0;
+  border-radius:10px;
+  padding:13px;
+  font-size:21px;
+  background:#edbd36;
+  font-weight:bold;
+  touch-action:none;
+}
+
+button:active { background:#fff; }
+
+#restart {
+  background:#28bd62;
+  margin:8px;
+}
+
+#sound {
+  background:#428bd0;
+  font-size:15px;
+}
+
+#warning {
+  display:none;
+  color:#ff3434;
+  font-size:22px;
+  font-weight:bold;
+  animation:flash .5s infinite alternate;
+}
+
+@keyframes flash {
+  from { opacity:1; }
+  to { opacity:.2; }
+}
+</style>
+</head>
+
+<body>
+
+<h1>AK47 SURVIVAL</h1>
+
+<div class="panel">
+
+  <p>❤️ HEALTH</p>
+  <div class="bar">
+    <div class="fill" id="health"></div>
+  </div>
+
+  <p>⚡ ENERGY</p>
+  <div class="bar">
+    <div class="fill" id="energy"></div>
+  </div>
+
+  <div class="stats">
+    <span>🎒 Supplies: <span id="score">0</span></span>
+    <span>🔫 Items: <span id="guns">0</span>/2</span>
+  </div>
+
+  <p id="warning">⚠️ DANGER! पानी में हो!</p>
+
+  <canvas id="game" width="350" height="500"></canvas>
+
+  <div class="controls">
+    <span></span>
+    <button id="up">⬆️</button>
+    <span></span>
+
+    <button id="left">⬅️</button>
+    <button id="down">⬇️</button>
+    <button id="right">➡️</button>
+  </div>
+
+  <button id="sound">🔊 SOUND ON</button>
+  <button id="restart">RESTART</button>
+
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const W = 350;
+const H = 500;
+
+let player = {x:140,y:350};
+let health = 100;
+let energy = 100;
+let score = 0;
+let gunsCollected = 0;
+let gameOver = false;
+let inWater = false;
+let lastDamage = 0;
+let lastCollect = 0;
+let soundOn = true;
+let audio = null;
+let sirenTimer = null;
+
+let keys = {
+ up:false, down:false, left:false, right:false
+};
+
+let supply = {x:70,y:150};
+let gunItems = [
+ {x:80,y:250,taken:false},
+ {x:175,y:420,taken:false}
+];
+
+let crocs = [
+ {x:275,y:95,speed:0.7,phase:0},
+ {x:270,y:350,speed:0.9,phase:2}
+];
+
+let people = [
+ {x:80,y:90,phase:0},
+ {x:165,y:190,phase:2}
+];
+
+let lastTime = 0;
+
+// Audio
+function startAudio() {
+ if (!audio) {
+  const AC = window.AudioContext ||
+             window.webkitAudioContext;
+  if (AC) audio = new AC();
+ }
+ if (audio && audio.state === "suspended") {
+  audio.resume();
+ }
+}
+
+function beep(freq,duration,volume) {
+ if (!soundOn) return;
+ startAudio();
+ if (!audio) return;
+
+ const osc = audio.createOscillator();
+ const gain = audio.createGain();
+
+ osc.type = "sawtooth";
+ osc.frequency.value = freq;
+ gain.gain.value = volume;
+
+ osc.connect(gain);
+ gain.connect(audio.destination);
+
+ osc.start();
+ osc.stop(audio.currentTime + duration);
+}
+
+function startSiren() {
+ if (sirenTimer || !soundOn) return;
+
+ sirenTimer = setInterval(() => {
+  beep(850,0.15,0.045);
+  setTimeout(() => beep(550,0.15,0.045),220);
+ },650);
+}
+
+function stopSiren() {
+ if (sirenTimer) {
+  clearInterval(sirenTimer);
+  sirenTimer = null;
+ }
+}
+
+// Mobile controls
+function control(id,dir) {
+ const btn = document.getElementById(id);
+
+ btn.addEventListener("pointerdown",e=>{
+  e.preventDefault();
+  startAudio();
+  if (!gameOver) keys[dir] = true;
+ });
+
+ function stop(e) {
+  e.preventDefault();
+  keys[dir] = false;
+ }
+
+ btn.addEventListener("pointerup",stop);
+ btn.addEventListener("pointerleave",stop);
+ btn.addEventListener("pointercancel",stop);
+}
+
+control("up","up");
+control("down","down");
+control("left","left");
+control("right","right");
+
+// Keyboard controls
+document.addEventListener("keydown",e=>{
+ if (e.key==="ArrowUp" || e.key==="w") keys.up=true;
+ if (e.key==="ArrowDown" || e.key==="s") keys.down=true;
+ if (e.key==="ArrowLeft" || e.key==="a") keys.left=true;
+ if (e.key==="ArrowRight" || e.key==="d") keys.right=true;
+});
+
+document.addEventListener("keyup",e=>{
+ if (e.key==="ArrowUp" || e.key==="w") keys.up=false;
+ if (e.key==="ArrowDown" || e.key==="s") keys.down=false;
+ if (e.key==="ArrowLeft" || e.key==="a") keys.left=false;
+ if (e.key==="ArrowRight" || e.key==="d") keys.right=false;
+});
+
+// River curve
+function riverPoint(t) {
+ const p0={x:285,y:-30};
+ const p1={x:240,y:100};
+ const p2={x:320,y:150};
+ const p3={x:275,y:260};
+
+ const q0={x:275,y:260};
+ const q1={x:240,y:350};
+ const q2={x:300,y:420};
+ const q3={x:275,y:530};
+
+ let u = t<0.5 ? t*2 : (t-.5)*2;
+ let a,b,c,d;
+
+ if (t<0.5) {
+  a=p0;b=p1;c=p2;d=p3;
+ } else {
+  a=q0;b=q1;c=q2;d=q3;
+ }
+
+ const v=1-u;
+
+ return {
+  x:v*v*v*a.x+3*v*v*u*b.x+
+    3*v*u*u*c.x+u*u*u*d.x,
+  y:v*v*v*a.y+3*v*v*u*b.y+
+    3*v*u*u*c.y+u*u*u*d.y
+ };
+}
+
+function distanceToSegment(px,py,a,b) {
+ const dx=b.x-a.x;
+ const dy=b.y-a.y;
+ const len=dx*dx+dy*dy;
+
+ let t=len ?
+ ((px-a.x)*dx+(py-a.y)*dy)/len : 0;
+
+ t=Math.max(0,Math.min(1,t));
+
+ const x=a.x+t*dx;
+ const y=a.y+t*dy;
+
+ return Math.hypot(px-x,py-y);
+}
+
+function waterAt(x,y) {
+ let min=999;
+
+ let previous=riverPoint(0);
+
+ for(let i=1;i<=100;i++) {
+  const current=riverPoint(i/100);
+  const d=distanceToSegment(x,y,previous,current);
+  min=Math.min(min,d);
+  previous=current;
+ }
+
+ return min<25;
+}
+
+// Drawing
+function tree(x,y) {
+ ctx.fillStyle="#69452b";
+ ctx.fillRect(x+10,y+18,10,23);
+
+ ctx.fillStyle="#14552c";
+ ctx.beginPath();
+ ctx.arc(x+15,y+15,20,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#24753a";
+ ctx.beginPath();
+ ctx.arc(x+8,y+8,10,0,Math.PI*2);
+ ctx.fill();
+}
+
+function house(x,y) {
+ ctx.fillStyle="#d7b785";
+ ctx.fillRect(x,y+15,55,40);
+
+ ctx.fillStyle="#834526";
+ ctx.beginPath();
+ ctx.moveTo(x-8,y+17);
+ ctx.lineTo(x+27,y-12);
+ ctx.lineTo(x+63,y+17);
+ ctx.fill();
+
+ ctx.fillStyle="#49301f";
+ ctx.fillRect(x+21,y+32,15,23);
+
+ ctx.fillStyle="#7ec7df";
+ ctx.fillRect(x+5,y+26,10,10);
+ ctx.fillRect(x+40,y+26,10,10);
+}
+
+function drawRiver() {
+ ctx.lineCap="round";
+ ctx.lineJoin="round";
+
+ function path() {
+  ctx.beginPath();
+  for(let i=0;i<=100;i++) {
+   const p=riverPoint(i/100);
+   if(i===0) ctx.moveTo(p.x,p.y);
+   else ctx.lineTo(p.x,p.y);
+  }
+ }
+
+ path();
+ ctx.strokeStyle="#ad9569";
+ ctx.lineWidth=66;
+ ctx.stroke();
+
+ path();
+ ctx.strokeStyle="#1689ce";
+ ctx.lineWidth=52;
+ ctx.stroke();
+
+ path();
+ ctx.strokeStyle="rgba(255,255,255,.3)";
+ ctx.lineWidth=2;
+ ctx.stroke();
+ 
+ // Water shine
+ ctx.strokeStyle="rgba(255,255,255,.55)";
+ ctx.lineWidth=2;
+ for(let i=0;i<5;i++) {
+  const p=riverPoint((i+1)/6);
+  ctx.beginPath();
+  ctx.moveTo(p.x-8,p.y);
+  ctx.lineTo(p.x+8,p.y);
+  ctx.stroke();
+ }
+
+ // Bridge
+ ctx.fillStyle="#704522";
+ ctx.fillRect(244,210,65,35);
+ ctx.strokeStyle="#d6ad70";
+ ctx.lineWidth=3;
+ ctx.strokeRect(244,210,65,35);
+
+ for(let x=250;x<305;x+=12) {
+  ctx.beginPath();
+  ctx.moveTo(x,210);
+  ctx.lineTo(x,245);
+  ctx.stroke();
+ }
+}
+
+function drawMap() {
+ ctx.fillStyle="#72ad55";
+ ctx.fillRect(0,0,W,H);
+
+ // Grass patches
+ for(let i=0;i<65;i++) {
+  const x=(i*47)%W;
+  const y=(i*79)%H;
+  ctx.fillStyle=i%2?"#7eb961":"#659e4c";
+  ctx.fillRect(x,y,3,3);
+ }
+
+ // Dirt path
+ ctx.strokeStyle="#b99b68";
+ ctx.lineWidth=30;
+ ctx.beginPath();
+ ctx.moveTo(0,325);
+ ctx.lineTo(160,325);
+ ctx.lineTo(205,280);
+ ctx.stroke();
+
+ drawRiver();
+
+ house(35,70);
+ house(125,100);
+ house(45,170);
+
+ tree(15,20);
+ tree(110,25);
+ tree(200,45);
+ tree(205,160);
+ tree(20,290);
+ tree(110,280);
+ tree(195,340);
+ tree(100,430);
+ tree(20,440);
+}
+
+function drawPlayer() {
+ // Shadow
+ ctx.fillStyle="rgba(0,0,0,.25)";
+ ctx.beginPath();
+ ctx.ellipse(player.x+15,player.y+53,16,5,0,0,Math.PI*2);
+ ctx.fill();
+
+ // Hair
+ ctx.fillStyle="#24202a";
+ ctx.beginPath();
+ ctx.arc(player.x+15,player.y+9,12,0,Math.PI*2);
+ ctx.fill();
+
+ // Face
+ ctx.fillStyle="#bd805c";
+ ctx.fillRect(player.x+6,player.y+7,18,18);
+
+ // Eyes
+ ctx.fillStyle="#252525";
+ ctx.fillRect(player.x+10,player.y+14,3,2);
+ ctx.fillRect(player.x+18,player.y+14,3,2);
+
+ // Blue shirt
+ ctx.fillStyle="#1686d0";
+ ctx.fillRect(player.x+3,player.y+25,24,19);
+
+ // Arms
+ ctx.fillStyle="#bd805c";
+ ctx.fillRect(player.x,player.y+27,5,16);
+ ctx.fillRect(player.x+25,player.y+27,5,16);
+
+ // Pants
+ ctx.fillStyle="#172c55";
+ ctx.fillRect(player.x+4,player.y+44,10,12);
+ ctx.fillRect(player.x+16,player.y+44,10,12);
+}
+
+function drawCroc(c) {
+ const wave=Math.sin(c.phase)*3;
+
+ ctx.save();
+ ctx.translate(c.x,c.y+wave);
+
+ // Tail
+ ctx.fillStyle="#346d36";
+ ctx.beginPath();
+ ctx.moveTo(15,10);
+ ctx.lineTo(34,3);
+ ctx.lineTo(28,15);
+ ctx.fill();
+
+ // Body
+ ctx.fillStyle="#347a39";
+ ctx.beginPath();
+ ctx.ellipse(0,0,19,10,0,0,Math.PI*2);
+ ctx.fill();
+
+ // Head
+ ctx.fillStyle="#559c43";
+ ctx.beginPath();
+ ctx.ellipse(-15,-2,10,7,0,0,Math.PI*2);
+ ctx.fill();
+
+ // Eyes
+ ctx.fillStyle="white";
+ ctx.beginPath();
+ ctx.arc(-19,-7,3,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="black";
+ ctx.beginPath();
+ ctx.arc(-20,-7,1.5,0,Math.PI*2);
+ ctx.fill();
+
+ // Back scales
+ ctx.fillStyle="#285b30";
+ for(let i=-8;i<=8;i+=8) {
+  ctx.beginPath();
+  ctx.moveTo(i,-8);
+  ctx.lineTo(i+4,-14);
+  ctx.lineTo(i+8,-7);
+  ctx.fill();
+ }
+
+ ctx.restore();
+}
+
+function drawPerson(p) {
+ const jump=Math.abs(Math.sin(p.phase))*9;
+
+ ctx.fillStyle="rgba(0,0,0,.2)";
+ ctx.beginPath();
+ ctx.ellipse(p.x+9,p.y+23,11,4,0,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#d29a70";
+ ctx.beginPath();
+ ctx.arc(p.x+9,p.y-jump,7,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#a83b2b";
+ ctx.fillRect(p.x+2,p.y+7-jump,14,15);
+
+ ctx.fillStyle="#293b59";
+ ctx.fillRect(p.x+3,p.y+21-jump,5,9);
+ ctx.fillRect(p.x+10,p.y+21-jump,5,9);
+}
+
+function drawSupply() {
+ ctx.fillStyle="#d6a22b";
+ ctx.fillRect(supply.x,supply.y,22,20);
+
+ ctx.fillStyle="#f5d45a";
+ ctx.fillRect(supply.x+3,supply.y+3,16,4);
+
+ ctx.strokeStyle="#69481e";
+ ctx.strokeRect(supply.x,supply.y,22,20);
+}
+
+function drawGun(g) {
+ if(g.taken) return;
+
+ ctx.save();
+ ctx.translate(g.x,g.y);
+ ctx.fillStyle="#343a40";
+ ctx.fillRect(0,5,28,7);
+ ctx.fillRect(7,12,6,9);
+ ctx.fillRect(20,2,8,4);
+ ctx.fillStyle="#b38b51";
+ ctx.fillRect(5,12,6,8);
+ ctx.restore();
+}
+
+function updateBars() {
+ document.getElementById("health").style.width=health+"%";
+ document.getElementById("energy").style.width=energy+"%";
+ document.getElementById("score").innerText=score;
+ document.getElementById("guns").innerText=gunsCollected;
+}
+
+function gameDamage() {
+ const now=Date.now();
+
+ if(now-lastDamage>=1000) {
+  health=Math.max(0,health-5);
+  lastDamage=now;
+  updateBars();
+
+  if(health<=0) endGame();
+ }
+}
+
+function endGame() {
+ gameOver=true;
+ keys.up=keys.down=keys.left=keys.right=false;
+ stopSiren();
+}
+
+function update(dt) {
+ if(gameOver) return;
+
+ const speed=115*dt;
+
+ if(keys.up) player.y-=speed;
+ if(keys.down) player.y+=speed;
+ if(keys.left) player.x-=speed;
+ if(keys.right) player.x+=speed;
+
+ player.x=Math.max(0,Math.min(320,player.x));
+ player.y=Math.max(0,Math.min(442,player.y));
+
+ // River warning and health damage
+ const centerX=player.x+15;
+ const centerY=player.y+28;
+ const touchingWater=waterAt(centerX,centerY);
+
+ if(touchingWater) {
+  if(!inWater) {
+   beep(850,.2,.06);
+  }
+  inWater=true;
+  gameDamage();
+ } else {
+  inWater=false;
+  lastDamage=Date.now();
+ }
+
+ document.getElementById("warning").style.display=
+  inWater ? "block" : "none";
+
+ if(inWater) startSiren();
+ else stopSiren();
+
+ // Collect supply
+ if(Math.hypot(centerX-(supply.x+11),
+               centerY-(supply.y+10))<23) {
+  if(Date.now()-lastCollect>500) {
+   score++;
+   energy=Math.min(100,energy+10);
+   supply.x=15+Math.random()*210;
+   supply.y=30+Math.random()*420;
+   lastCollect=Date.now();
+   updateBars();
+  }
+ }
+
+ // Collect two gun icons
+ gunItems.forEach(g=>{
+  if(!g.taken &&
+   Math.hypot(centerX-g.x,centerY-g.y)<24) {
+   g.taken=true;
+   gunsCollected++;
+   updateBars();
+   beep(650,.12,.04);
+  }
+ });
+
+ // Crocodile animation
+ crocs.forEach(c=>{
+  c.phase+=dt*4;
+ });
+
+ // Jumping characters
+ people.forEach(p=>{
+  p.phase+=dt*4;
+ });
+}
+
+function draw() {
+ drawMap();
+
+ crocs.forEach(drawCroc);
+ people.forEach(drawPerson);
+
+ drawSupply();
+ gunItems.forEach(drawGun);
+
+ drawPlayer();
+
+ if(inWater && !gameOver) {
+  ctx.fillStyle="rgba(255,0,0,.12)";
+  ctx.fillRect(0,0,W,H);
+ }
+ 
+ if(gameOver) {
+  ctx.fillStyle="rgba(0,0,0,.78)";
+  ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle="#ff4545";
+  ctx.font="bold 31px Arial";
+  ctx.fillText("GAME OVER",75,235);
+
+  ctx.fillStyle="white";
+  ctx.font="18px Arial";
+  ctx.fillText("RESTART दबाकर फिर खेलें",55,275);
+ }
+}
+
+function loop(time) {
+ const dt=Math.min((time-lastTime)/1000||0,0.04);
+ lastTime=time;
+
+ update(dt);
+ draw();
+
+ requestAnimationFrame(loop);
+}
+
+function restart() {
+ player={x:140,y:350};
+ health=100;
+ energy=100;
+ score=0;
+ gunsCollected=0;
+ gameOver=false;
+ inWater=false;
+ lastDamage=Date.now();
+ lastCollect=0;
+ supply={x:70,y:150};
+
+ gunItems=[
+  {x:80,y:250,taken:false},
+  {x:175,y:420,taken:false}
+ ];
+
+ keys={up:false,down:false,left:false,right:false};
+
+ stopSiren();
+ document.getElementById("warning").style.display="none";
+
+ updateBars();
+}
+
+document.getElementById("restart").onclick=()=>{
+ startAudio();
+ restart();
+};
+
+document.getElementById("sound").onclick=()=>{
+ soundOn=!soundOn;
+ document.getElementById("sound").innerText=
+  soundOn ? "🔊 SOUND ON" : "🔇 SOUND OFF";
+
+ if(!soundOn) stopSiren();
+ else if(inWater) startSiren();
+};
+
+updateBars();
+requestAnimationFrame(loop);
+</script>
+
+</body>
+</html>
